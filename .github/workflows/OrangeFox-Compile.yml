@@ -95,12 +95,16 @@ jobs:
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         set -e
+        rm -rf bootable/recovery
+        git clone --depth=1 https://github.com/Sanjis-Android-Playground/android_bootable_recovery_fox.git bootable/recovery
         cd system/update_engine
         patch -p1 < ${GITHUB_WORKSPACE}/zstd.patch
         cd ../..
         cd external/zstd
         patch -p1 < ${GITHUB_WORKSPACE}/zstd2.patch
         cd ../..
+        lunch twrp_${{ inputs.DEVICE_NAME }}-eng && make clean && mka adbd ${{ inputs.BUILD_TARGET }}image
+        export OF_AUTO_DFE=1
         lunch twrp_${{ inputs.DEVICE_NAME }}-eng && make clean && mka adbd ${{ inputs.BUILD_TARGET }}image
 
     - name: Set Release Properties
