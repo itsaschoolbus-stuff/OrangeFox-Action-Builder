@@ -95,6 +95,9 @@ jobs:
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         set -e
+        cd system/update_engine
+        patch -p1 < ${GITHUB_WORKSPACE}/zstd.patch
+        cd ../..
         lunch twrp_${{ inputs.DEVICE_NAME }}-eng && make clean && mka adbd ${{ inputs.BUILD_TARGET }}image
 
     - name: Set Release Properties
