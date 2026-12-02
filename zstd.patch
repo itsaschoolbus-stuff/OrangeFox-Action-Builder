@@ -1,0 +1,256 @@
+diff --git a/Android.bp b/Android.bp
+index d74e78f3..b37a8c75 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -171,6 +171,7 @@ cc_defaults {
+         "update_metadata-protos",
+         "libxz",
+         "libbz",
++        "libzstd",
+         "libbspatch",
+         "libbrotli",
+         "libc++fs",
+@@ -244,6 +245,7 @@ cc_library_static {
+         "payload_consumer/postinstall_runner_action.cc",
+         "payload_consumer/verity_writer_android.cc",
+         "payload_consumer/xz_extent_writer.cc",
++        "payload_consumer/zstd_extent_writer.cc",
+         "payload_consumer/fec_file_descriptor.cc",
+         "payload_consumer/partition_update_generator_android.cc",
+     ],
+diff --git a/payload_consumer/delta_performer.cc b/payload_consumer/delta_performer.cc
+index 884b8cc9..df265496 100644
+--- a/payload_consumer/delta_performer.cc
++++ b/payload_consumer/delta_performer.cc
+@@ -555,6 +555,7 @@ bool DeltaPerformer::Write(const void* bytes, size_t count, ErrorCode* error) {
+       case InstallOperation::REPLACE:
+       case InstallOperation::REPLACE_BZ:
+       case InstallOperation::REPLACE_XZ:
++      case InstallOperation::REPLACE_ZSTD:
+         op_result = PerformReplaceOperation(op);
+         OP_DURATION_HISTOGRAM("REPLACE", op_start_time);
+         break;
+@@ -851,7 +852,8 @@ bool DeltaPerformer::PerformReplaceOperation(
+     const InstallOperation& operation) {
+   CHECK(operation.type() == InstallOperation::REPLACE ||
+         operation.type() == InstallOperation::REPLACE_BZ ||
+-        operation.type() == InstallOperation::REPLACE_XZ);
++        operation.type() == InstallOperation::REPLACE_XZ ||
++        operation.type() == InstallOperation::REPLACE_ZSTD);
+ 
+   // Since we delete data off the beginning of the buffer as we use it,
+   // the data we need should be exactly at the beginning of the buffer.
+diff --git a/payload_consumer/partition_writer.cc b/payload_consumer/partition_writer.cc
+index 6f98ba36..ed2e442e 100644
+--- a/payload_consumer/partition_writer.cc
++++ b/payload_consumer/partition_writer.cc
+@@ -42,6 +42,7 @@
+ #include "update_engine/payload_consumer/mount_history.h"
+ #include "update_engine/payload_consumer/payload_constants.h"
+ #include "update_engine/payload_consumer/xz_extent_writer.h"
++#include "update_engine/payload_consumer/zstd_extent_writer.h"
+ 
+ namespace chromeos_update_engine {
+ 
+@@ -324,6 +325,8 @@ bool PartitionWriter::PerformReplaceOperation(const InstallOperation& operation,
+     writer.reset(new BzipExtentWriter(std::move(writer)));
+   } else if (operation.type() == InstallOperation::REPLACE_XZ) {
+     writer.reset(new XzExtentWriter(std::move(writer)));
++  } else if (operation.type() == InstallOperation::REPLACE_ZSTD) {
++    writer.reset(new ZstdExtentWriter(std::move(writer)));
+   }
+ 
+   TEST_AND_RETURN_FALSE(writer->Init(operation.dst_extents(), block_size_));
+diff --git a/payload_consumer/payload_constants.cc b/payload_consumer/payload_constants.cc
+index 66866fc0..d956efa8 100644
+--- a/payload_consumer/payload_constants.cc
++++ b/payload_consumer/payload_constants.cc
+@@ -36,7 +36,7 @@ const uint32_t kVerityMinorPayloadVersion = 6;
+ const uint32_t kPartialUpdateMinorPayloadVersion = 7;
+ 
+ const uint32_t kMinSupportedMinorPayloadVersion = kSourceMinorPayloadVersion;
+-const uint32_t kMaxSupportedMinorPayloadVersion = 8;
++const uint32_t kMaxSupportedMinorPayloadVersion = kZstdMinorPayloadVersion;
+ 
+ const uint64_t kMaxPayloadHeaderSize = 24;
+ 
+@@ -65,7 +65,8 @@ const char* InstallOperationTypeName(InstallOperation::Type op_type) {
+       return "PUFFDIFF";
+     case InstallOperation::BROTLI_BSDIFF:
+       return "BROTLI_BSDIFF";
+-
++    case InstallOperation::REPLACE_ZSTD:
++      return "REPLACE_ZSTD";
+     case InstallOperation::BSDIFF:
+     case InstallOperation::MOVE:
+       NOTREACHED();
+diff --git a/payload_consumer/payload_constants.h b/payload_consumer/payload_constants.h
+index 03647ee7..d70810e1 100644
+--- a/payload_consumer/payload_constants.h
++++ b/payload_consumer/payload_constants.h
+@@ -59,6 +59,9 @@ extern const uint32_t kVerityMinorPayloadVersion;
+ // The minor version that allows partial update, e.g. kernel only update.
+ extern const uint32_t kPartialUpdateMinorPayloadVersion;
+ 
++// The minor version that allows Zstd for replace
++constexpr uint32_t kZstdMinorPayloadVersion = 10;
++
+ // The minimum and maximum supported minor version.
+ extern const uint32_t kMinSupportedMinorPayloadVersion;
+ extern const uint32_t kMaxSupportedMinorPayloadVersion;
+diff --git a/payload_consumer/zstd_extent_writer.cc b/payload_consumer/zstd_extent_writer.cc
+new file mode 100644
+index 00000000..bd477b7f
+--- /dev/null
++++ b/payload_consumer/zstd_extent_writer.cc
+@@ -0,0 +1,73 @@
++//
++// Copyright (C) 2025 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++//
++
++#include "update_engine/payload_consumer/zstd_extent_writer.h"
++
++#include <zstd.h>
++
++#include <utility>
++
++#include <base/logging.h>
++
++namespace chromeos_update_engine {
++
++ZstdExtentWriter::ZstdExtentWriter(std::unique_ptr<ExtentWriter> next_writer)
++    : next_writer_(std::move(next_writer)) {}
++
++ZstdExtentWriter::~ZstdExtentWriter() {
++  if (zstd_dstream_) {
++    ZSTD_freeDStream(zstd_dstream_);
++  }
++}
++
++bool ZstdExtentWriter::Init(
++    const google::protobuf::RepeatedPtrField<Extent>& extents,
++    uint32_t block_size) {
++  if (!next_writer_->Init(extents, block_size)) {
++    return false;
++  }
++  zstd_dstream_ = ZSTD_createDStream();
++  if (!zstd_dstream_) {
++    LOG(ERROR) << "ZSTD_createDStream() failed";
++    return false;
++  }
++  size_t ret = ZSTD_initDStream(zstd_dstream_);
++  if (ZSTD_isError(ret)) {
++    LOG(ERROR) << "ZSTD_initDStream() failed: " << ZSTD_getErrorName(ret);
++    return false;
++  }
++  out_buffer_.resize(ZSTD_DStreamOutSize());
++  return true;
++}
++
++bool ZstdExtentWriter::Write(const void* bytes, size_t count) {
++  ZSTD_inBuffer input = {bytes, count, 0};
++  while (input.pos < input.size) {
++    ZSTD_outBuffer output = {out_buffer_.data(), out_buffer_.size(), 0};
++    size_t ret = ZSTD_decompressStream(zstd_dstream_, &output, &input);
++    if (ZSTD_isError(ret)) {
++      LOG(ERROR) << "ZSTD_decompressStream() failed: "
++                 << ZSTD_getErrorName(ret);
++      return false;
++    }
++    if (!next_writer_->Write(out_buffer_.data(), output.pos)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace chromeos_update_engine
+diff --git a/payload_consumer/zstd_extent_writer.h b/payload_consumer/zstd_extent_writer.h
+new file mode 100644
+index 00000000..06e35952
+--- /dev/null
++++ b/payload_consumer/zstd_extent_writer.h
+@@ -0,0 +1,48 @@
++//
++// Copyright (C) 2025 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++//
++
++#ifndef UPDATE_ENGINE_PAYLOAD_CONSUMER_ZSTD_EXTENT_WRITER_H_
++#define UPDATE_ENGINE_PAYLOAD_CONSUMER_ZSTD_EXTENT_WRITER_H_
++
++#include <zstd.h>
++
++#include <memory>
++
++#include <brillo/secure_blob.h>
++
++#include "update_engine/payload_consumer/extent_writer.h"
++
++namespace chromeos_update_engine {
++
++class ZstdExtentWriter : public ExtentWriter {
++ public:
++  explicit ZstdExtentWriter(std::unique_ptr<ExtentWriter> next_writer);
++  ~ZstdExtentWriter() override;
++
++  // ExtentWriter methods.
++  bool Init(const google::protobuf::RepeatedPtrField<Extent>& extents,
++            uint32_t block_size) override;
++  bool Write(const void* bytes, size_t count) override;
++
++ private:
++  std::unique_ptr<ExtentWriter> next_writer_;
++  ZSTD_DStream* zstd_dstream_{nullptr};
++  brillo::Blob out_buffer_;
++};
++
++}  // namespace chromeos_update_engine
++
++#endif  // UPDATE_ENGINE_PAYLOAD_CONSUMER_ZSTD_EXTENT_WRITER_H_
+diff --git a/update_metadata.proto b/update_metadata.proto
+index 93e4e2e1..c14e72b0 100644
+--- a/update_metadata.proto
++++ b/update_metadata.proto
+@@ -82,6 +82,8 @@
+ // - REPLACE_XZ: Replace the dst_extents with the contents of the attached
+ //   xz file after decompression. The xz file should only use crc32 or no crc at
+ //   all to be compatible with xz-embedded.
++// - REPLACE_ZSTD: Replace the dst_extents with the contents of the attached
++//   zstd file after decompression.
+ // - PUFFDIFF: Read the data in src_extents in the old partition, perform
+ //   puffpatch with the attached data and write the new data to dst_extents in
+ //   the new partition.
+@@ -187,6 +189,9 @@ message InstallOperation {
+ 
+     // On minor version 5 or newer, these operations are supported:
+     PUFFDIFF = 9;  // The data is in puffdiff format.
++
++    // On minor version 10 or newer, these operations are supported:
++    REPLACE_ZSTD = 14;
+   }
+   required Type type = 1;
+ 
