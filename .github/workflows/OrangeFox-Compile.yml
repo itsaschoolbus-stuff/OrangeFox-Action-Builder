@@ -103,13 +103,12 @@ jobs:
         cd external/zstd
         patch -p1 < ${GITHUB_WORKSPACE}/zstd2.patch
         cd ../..
-        export OF_AUTO_DFE=0
         lunch twrp_${{ inputs.DEVICE_NAME }}-eng && make clean && mka adbd ${{ inputs.BUILD_TARGET }}image
         mv out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.img ${GITHUB_WORKSPACE}/
         mv out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.zip ${GITHUB_WORKSPACE}/
         rm -rf out/target/product
-        export OF_AUTO_DFE=1
-        lunch twrp_${{ inputs.DEVICE_NAME }}-eng && mka adbd ${{ inputs.BUILD_TARGET }}image
+        export OF_AUTO_DFE=0
+        lunch twrp_${{ inputs.DEVICE_NAME }}-eng && export OF_AUTO_DFE=0 && OF_AUTO_DFE=0 mka adbd ${{ inputs.BUILD_TARGET }}image
 
     - name: Set Release Properties
       run: |
