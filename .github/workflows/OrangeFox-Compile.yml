@@ -104,8 +104,11 @@ jobs:
         patch -p1 < ${GITHUB_WORKSPACE}/zstd2.patch
         cd ../..
         lunch twrp_${{ inputs.DEVICE_NAME }}-eng && make clean && mka adbd ${{ inputs.BUILD_TARGET }}image
+        mv out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.img ${GITHUB_WORKSPACE}/
+        mv out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.zip ${GITHUB_WORKSPACE}/
+        rm -rf out/target/product
         export OF_AUTO_DFE=1
-        lunch twrp_${{ inputs.DEVICE_NAME }}-eng && make clean && mka adbd ${{ inputs.BUILD_TARGET }}image
+        lunch twrp_${{ inputs.DEVICE_NAME }}-eng && mka adbd ${{ inputs.BUILD_TARGET }}image
 
     - name: Set Release Properties
       run: |
@@ -124,6 +127,8 @@ jobs:
         files: |
           OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.img
           OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.zip
+          OrangeFox*.img
+          OrangeFox*.zip
         name: OrangeFox Recovery for ${{ inputs.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
         tag_name: ${{ github.run_id }}
         body: |
