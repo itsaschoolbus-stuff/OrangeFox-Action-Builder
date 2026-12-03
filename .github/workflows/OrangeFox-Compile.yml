@@ -100,6 +100,8 @@ jobs:
         cd system/update_engine
         patch -p1 < ${GITHUB_WORKSPACE}/zstd.patch
         cd ../..
+        rm -rf external/zstd
+        git clone --depth=1 https://android.googlesource.com/platform/external/zstd.git -b android-17.0.0_r2 external/zstd
         cd external/zstd
         patch -p1 < ${GITHUB_WORKSPACE}/zstd2.patch
         cd ../..
@@ -108,6 +110,10 @@ jobs:
         mv out/target/product/${{ inputs.DEVICE_NAME }}/OrangeFox*.zip ${GITHUB_WORKSPACE}/
         rm -rf out/target/product
         export OF_AUTO_DFE=0
+        set +e
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        set -e
         lunch twrp_${{ inputs.DEVICE_NAME }}-eng && export OF_AUTO_DFE=0 && OF_AUTO_DFE=0 mka adbd ${{ inputs.BUILD_TARGET }}image
 
     - name: Set Release Properties
