@@ -1,21 +1,24 @@
 diff --git a/Android.bp b/Android.bp
-index 2969e0b9f..2819ed009 100644
+index 5a55c845e..9dd17e273 100644
 --- a/Android.bp
 +++ b/Android.bp
-@@ -51,10 +51,16 @@ cc_library {
-         "//bootable/recovery:__subpackages__",
-         "//packages/modules/adb:__subpackages__",
-         "//system/logging/logd:__subpackages__",
-+        "//system/update_engine:__subpackages__",
-+        "//system/core/fs_mgr/libsnapshot:__subpackages__",
-+        "//system/core/init:__subpackages__",
-+        "//system/core/fastboot:__subpackages__",
+@@ -57,10 +57,9 @@ cc_defaults {
+ cc_library {
+     name: "libzstd",
+     defaults: ["zstd_defaults"],
+-    min_sdk_version: "apex_inherit",
+     apex_available: [
+-        "//apex_available:anyapex",
+         "//apex_available:platform",
++        "com.android.adbd",
      ],
-     recovery_available: true,
-     vendor_available: true,
-     host_supported: true,
-+    ramdisk_available: true,
-+    vendor_ramdisk_available: true,
-     target: {
-         windows: {
-             enabled: true,
+     visibility: [
+         "//art:__subpackages__",
+@@ -85,6 +84,7 @@ cc_library {
+         "//packages/modules/Connectivity/bpf/loader", // For standalone 'netbpfloader' cli test util
+         "//system/logging/logd:__subpackages__",
+         "//system/update_engine:__subpackages__",
++        "//system/core/fs_mgr/libsnapshot:__subpackages__",
+         "//system/core/init:__subpackages__",
+         "//system/core/fastboot:__subpackages__",
+         "//system/extras/partition_tools:__subpackages__",
